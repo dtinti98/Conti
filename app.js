@@ -704,7 +704,7 @@ function openEdit(id, preset) {
   if (id) {
     const p = db.payments.find(x => x.id === id);
     if (!p) return;
-    ed = { id, day: p.day, cents: p.cents, method: p.method, pax: p.pax || null, note: p.note || '', time: fmtTime(p.ts) };
+    ed = { id, day: p.day, cents: p.cents, method: p.method, oldMethod: p.method, pax: p.pax || null, note: p.note || '', time: fmtTime(p.ts) };
   } else {
     const ps = paymentsOf(preset.day);
     const time = preset.day === todayKey() ? fmtTime(Date.now()) : (ps.length ? fmtTime(ps[ps.length - 1].ts) : '21:00');
@@ -723,6 +723,21 @@ function renderEdit() {
   n.classList.toggle('has', !!ed.note);
   n.innerHTML = noteSvg + `<span>${ed.note ? esc(ed.note) : 'Aggiungi una nota'}</span>`;
   const box = $('editMethods');
+  // pagamento con un metodo tolto dal Menu: mostra anche quel metodo, così si vede ed è già scelto
+  box.querySelectorAll('.method-btn.old').forEach(b => b.remove());
+  const tolto = ed.oldMethod && !metodi().some(m => m.nome === ed.oldMethod) ? ed.oldMethod : null;
+  if (tolto) {
+    const m = methodInfo(tolto);
+    const b = document.createElement('button');
+    b.className = 'method-btn old';
+    b.dataset.m = m.nome;
+    b.textContent = m.nome;
+    b.style.setProperty('--m-bg', rgba(m.colore, .30));
+    b.style.setProperty('--m-bg-strong', rgba(m.colore, .55));
+    b.style.setProperty('--m-border', m.bordo);
+    b.addEventListener('click', () => { if (ed) { ed.method = tolto; renderEdit(); } });
+    box.appendChild(b);
+  }
   box.classList.toggle('has-sel', !!ed.method);
   box.querySelectorAll('.method-btn').forEach(b => b.classList.toggle('sel', b.dataset.m === ed.method));
   $('editSave').disabled = !(ed.cents > 0 && ed.method);
