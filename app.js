@@ -794,7 +794,7 @@ $('editDelete').addEventListener('click', async () => {
 /* ===================== Grafici e blocchi riutilizzabili ===================== */
 function methodBlock(ps) {
   const total = sum(ps);
-  const rows = byMethod(ps).filter(m => m.cents > 0 || metodi().some(x => x.nome === m.nome));
+  const rows = byMethod(ps).filter(m => m.count > 0 || metodi().some(x => x.nome === m.nome));
   const bar = rows.filter(m => m.cents > 0)
     .map(m => `<i style="flex:${m.cents};background:${m.bordo}"></i>`).join('');
   return `<div class="stackbar">${bar}</div>` + rows.map(m => `
@@ -1474,7 +1474,7 @@ function exportTable() {
     rows.push(['Totale', '', '', plainNum(sum(ps)), ...(xl ? [''] : []), ...(notes ? [''] : [])]);
     return { head: ['Data', 'Ora', 'Metodo', netOn() ? 'Importo netto' : 'Importo', ...(xl ? ['Persone'] : []), ...(notes ? ['Nota'] : [])], rows };
   }
-  const names = byMethod(ps).filter(m => m.cents > 0 || metodi().some(x => x.nome === m.nome)).map(m => m.nome);
+  const names = byMethod(ps).filter(m => m.count > 0 || metodi().some(x => x.nome === m.nome)).map(m => m.nome);
   const days = [...new Set([...ps.map(p => p.day), ...Object.keys(db.fuel).filter(k => k >= from && k <= to)])].sort();
   const rows = days.map(d => {
     const dp = ps.filter(p => p.day === d);
@@ -1576,7 +1576,12 @@ $('restoreInput').addEventListener('change', async e => {
     const validM = Array.isArray(d.methods) && d.methods.length &&
       d.methods.every(m => m && typeof m.nome === 'string' && /^#[0-9a-f]{6}$/i.test(m.colore) && /^#[0-9a-f]{6}$/i.test(m.bordo));
     if (validM) db.methods = d.methods.map(m => ({ nome: m.nome, colore: m.colore, bordo: m.bordo, ...feeFields(m) }));
-    if (d.oldMethods && typeof d.oldMethods === 'object') db.oldMethods = d.oldMethods;
+    if (d.oldMethods && typeof d.oldMethods === 'object') {   // solo metodi tolti con colori validi (un file rovinato non blocca l'app)
+      db.oldMethods = {};
+      Object.entries(d.oldMethods).forEach(([nome, m]) => {
+        if (m && /^#[0-9a-f]{6}$/i.test(m.colore) && /^#[0-9a-f]{6}$/i.test(m.bordo)) db.oldMethods[nome] = { colore: m.colore, bordo: m.bordo, ...feeFields(m) };
+      });
+    }
     db.lastBackup = Date.now();
     save();
     closeSheet($('menuSheet'));
@@ -1701,13 +1706,24 @@ $('methodsList').addEventListener('change', e => {
   if (!e.target.classList.contains('name-input')) return;
   const i = Number(e.target.closest('.set-row').dataset.i);
   const m = metodi()[i];
-  const nuovo = e.target.value.trim().replace(/\s+/g, ' ');
+  let nuovo = e.target.value.trim().replace(/\s+/g, ' ');
   if (!nuovo || nuovo === m.nome) { e.target.value = m.nome; return; }
   if (metodi().some((x, j) => j !== i && x.nome.toLowerCase() === nuovo.toLowerCase())) {
     e.target.value = m.nome;
     return notify(`Esiste già un metodo chiamato "${nuovo}".`);
   }
   const vecchio = m.nome;
+  // nome di un metodo tolto: il metodo torna com'era (stesso nome esatto, colore e commissione),
+  // così i pagamenti vecchi non cambiano importo netto. Solo se il metodo rinominato non ha pagamenti suoi.
+  const tolto = Object.keys(db.oldMethods).find(k => k.toLowerCase() === nuovo.toLowerCase());
+  if (tolto && !db.payments.some(p => p.method === vecchio)) {
+    const o = db.oldMethods[tolto];
+    nuovo = tolto;
+    if (/^#[0-9a-f]{6}$/i.test(o.colore) && /^#[0-9a-f]{6}$/i.test(o.bordo)) { m.colore = o.colore; m.bordo = o.bordo; }
+    delete m.fee; delete m.feeFix;
+    Object.assign(m, feeFields(o));
+    delete db.oldMethods[tolto];
+  }
   db.payments.forEach(p => { if (p.method === vecchio) p.method = nuovo; });   // lo storico segue il nuovo nome
   if (entry.method === vecchio) entry.method = nuovo;
   m.nome = nuovo;
