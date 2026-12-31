@@ -26,7 +26,7 @@ const ROW_H = 38;                 // altezza riga della rotella
 const DURATA_ANNULLA_MS = 4000;  // per quanto resta il popup "Annulla" dopo un inserimento
 
 /* ===================== Dati ===================== */
-const emptyDb = () => ({ v: 1, payments: [], fuel: {}, shifts: {}, notes: {}, goals: {}, workdays: {}, lastBackup: null, methods: null, oldMethods: {}, settings: {} });
+const emptyDb = () => ({ v: 1, payments: [], fuel: {}, shifts: {}, notes: {}, goals: {}, goalItems: {}, workdays: {}, lastBackup: null, methods: null, oldMethods: {}, settings: {} });
 function load() {
   let d = null;
   try {
@@ -40,6 +40,7 @@ function load() {
   if (!d.settings || typeof d.settings !== 'object') d.settings = {};
   if (!d.notes || typeof d.notes !== 'object') d.notes = {};   // note della giornata
   if (!d.goals || typeof d.goals !== 'object') d.goals = {};   // spese mensili da coprire
+  d.goalItems = cleanGoalItems(d.goalItems, d.goals);
   if (!d.workdays || typeof d.workdays !== 'object') d.workdays = {};   // giorni di lavoro previsti per mese
   return d;
 }
@@ -173,23 +174,49 @@ function openShiftDay() {
 
 /* ===================== Spese mensili da coprire ===================== */
 // db.goals = { 'AAAA-MM': centesimi }. Un mese senza valore proprio eredita l'ultimo impostato prima.
+// db.goalItems = { 'AAAA-MM': [{ name, cents, on }] }: le voci che formano quel totale (on = spuntata, conta nel mese).
+const VOCI_INIZIALI = ['Affitto', 'Radio', 'Cooperativa'];
 const monthOf = day => day.slice(0, 7);
 function nextMonth(m) { const [y, mm] = m.split('-').map(Number); return ymd(new Date(y, mm, 1)).slice(0, 7); }
-function goalFor(m) {
+function goalKey(m) {
   let best = null;
   Object.keys(db.goals).forEach(k => { if (k <= m && (!best || k > best)) best = k; });
-  return best ? db.goals[best] : 0;
+  return best;
 }
-// onward = true: questo mese e tutti i successivi (gli importi propri dei mesi dopo vengono tolti);
-// onward = false: solo questo mese (il mese dopo mantiene l'importo che aveva).
-function setGoal(m, cents, onward) {
+const goalFor = m => db.goals[goalKey(m)] || 0;
+function goalItemsSum(items) { return items.reduce((s, x) => s + (x.on ? x.cents : 0), 0); }
+// Copia delle voci del mese. Totale impostato prima che esistessero le voci: resta come "Altre spese".
+function goalItemsFor(m) {
+  const own = db.goalItems[goalKey(m)];
+  if (own) return own.map(x => ({ ...x }));
+  const items = VOCI_INIZIALI.map(name => ({ name, cents: 0, on: true }));
+  if (goalFor(m)) items.push({ name: 'Altre spese', cents: goalFor(m), on: true });
+  return items;
+}
+// Solo voci valide e che danno il totale del loro mese (un backup rovinato non blocca l'app)
+function cleanGoalItems(all, goals) {
+  const out = {};
+  Object.entries(all && typeof all === 'object' ? all : {}).forEach(([k, items]) => {
+    if (Array.isArray(items) && items.every(x => x && typeof x.name === 'string' && Number.isInteger(x.cents) && x.cents >= 0 && typeof x.on === 'boolean')
+      && goalItemsSum(items) === goals[k]) out[k] = items;
+  });
+  return out;
+}
+// onward = true: questo mese e tutti i successivi (i valori propri dei mesi dopo vengono tolti);
+// onward = false: solo questo mese (il mese dopo mantiene quello che aveva).
+function setGoal(m, items, onward) {
   if (onward) {
-    Object.keys(db.goals).forEach(k => { if (k > m) delete db.goals[k]; });
+    Object.keys(db.goals).forEach(k => { if (k > m) { delete db.goals[k]; delete db.goalItems[k]; } });
   } else {
     const next = nextMonth(m);
-    if (!(next in db.goals)) db.goals[next] = goalFor(next);
+    if (!(next in db.goals)) {
+      const old = db.goalItems[goalKey(next)];
+      db.goals[next] = goalFor(next);
+      if (old) db.goalItems[next] = old.map(x => ({ ...x }));
+    }
   }
-  db.goals[m] = cents;
+  db.goals[m] = goalItemsSum(items);
+  db.goalItems[m] = items;
 }
 const monthTotal = m => sum(db.payments.filter(p => p.day.startsWith(m)));
 const aMese = name => (/^[aeiou]/i.test(name) ? 'ad ' : 'a ') + name;   // "ad ottobre", "a novembre"
@@ -1051,27 +1078,98 @@ function renderCalGoal() {
       <span class="goal-diff ${done ? 'up' : 'down'}">${done ? '+' : '−'}${fmtEuro(Math.abs(diff))} ${penSvg}</span></span>
     <i><i style="width:${Math.min(100, tot / goal * 100)}%"></i></i>`;
 }
-$('calGoal').addEventListener('click', () => {
-  const m = `${calMonth.y}-${pad2(calMonth.m + 1)}`, before = goalFor(m);
-  let val = before;
-  openKeypad({
-    title: `Spese di ${monthName(m)}`, euro: true,
-    get: () => val, set: v => { val = v; },
-    onDone: async () => {
-      if (val === before) return;
-      const what = val ? `Spese di ${monthName(m)}: ${fmtEuro(val)}` : `Togliere le spese di ${monthName(m)}?`;
-      const pick = await choose(what, [
-        { label: 'Questo mese e i successivi', cls: 'primary-btn' },
-        { label: 'Solo questo mese' },
-      ]);
-      if (pick === null) return;
-      setGoal(m, val, pick === 0);             // 0 € = togli
-      save();
-      renderCal();
-      renderAll();
-    },
-  });
+/* ----- Voci delle spese mensili (affitto, radio, cooperativa…) ----- */
+// Si lavora su una copia (ge.items): i dati cambiano solo con "Salva".
+let ge = null;
+const checkSvg = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+// "450", "450,5", "1.234,56" o "12.50" → centesimi; vuoto = 0; null se non è un importo valido
+function parseEuro(txt) {
+  let s = txt.replace(/[\s€]/g, '');
+  if (!s) return 0;
+  if (s.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(s)) return null;
+  const c = Math.round(Number(s) * 100);
+  return c <= MAX_CENTS ? c : null;
+}
+const amountText = c => (c ? fmtShort(c) : '');
+const goalDirty = () => JSON.stringify(ge.items) !== ge.before;
+function openGoalSheet(m) {
+  const items = goalItemsFor(m);
+  ge = { m, items, before: JSON.stringify(items) };
+  showGoalSheet();
+}
+function showGoalSheet() {
+  $('goalTitle').textContent = `Spese di ${monthName(ge.m)}`;
+  renderGoalItems();
+  $('goalSheet')._onClose = async () => {          // chiuso senza "Salva"
+    if (!goalDirty()) { ge = null; return; }
+    const keep = await ask('Hai modifiche non salvate alle spese.', { ok: 'Continua', cancel: 'Non salvare' });
+    if (keep) showGoalSheet(); else ge = null;
+  };
+  openSheet($('goalSheet'));
+}
+function renderGoalTotal() { $('goalTotal').textContent = fmtEuro(goalItemsSum(ge.items)); }
+function renderGoalItems() {
+  $('goalList').innerHTML = ge.items.map((x, i) => `
+    <div class="goal-row ${x.on ? 'on' : ''}" data-i="${i}">
+      <button class="goal-check" data-act="toggle" role="checkbox" aria-checked="${x.on}" aria-label="Conta ${esc(x.name || 'questa voce')} in questo mese">${checkSvg}</button>
+      <input class="name-input" data-f="name" value="${esc(x.name)}" maxlength="24" placeholder="Nome" autocomplete="off" autocapitalize="sentences" aria-label="Nome">
+      <label class="goal-amount"><input data-f="cents" value="${amountText(x.cents)}" inputmode="decimal" maxlength="10" placeholder="0" autocomplete="off" aria-label="Importo"><span>€</span></label>
+      <button class="icon-btn del" data-act="del" aria-label="Togli">${trashSvg}</button>
+    </div>`).join('') + '<button class="secondary-btn add-btn" data-act="add">+ Aggiungi voce</button>';
+  renderGoalTotal();
+}
+$('goalList').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b || !ge) return;
+  const row = b.closest('.goal-row'), i = row ? Number(row.dataset.i) : -1;
+  if (b.dataset.act === 'toggle') {
+    const x = ge.items[i];
+    x.on = !x.on;
+    row.classList.toggle('on', x.on);
+    b.setAttribute('aria-checked', x.on);
+    renderGoalTotal();
+  } else if (b.dataset.act === 'del') {
+    ge.items.splice(i, 1);
+    renderGoalItems();
+  } else {
+    ge.items.push({ name: '', cents: 0, on: true });
+    renderGoalItems();
+    $('goalList').querySelector(`.goal-row[data-i="${ge.items.length - 1}"] .name-input`).focus();
+  }
 });
+$('goalList').addEventListener('input', e => {
+  const x = ge && ge.items[Number(e.target.closest('.goal-row').dataset.i)];
+  if (!x) return;
+  if (e.target.dataset.f === 'name') { x.name = e.target.value; return; }
+  const c = parseEuro(e.target.value);
+  if (c !== null) { x.cents = c; renderGoalTotal(); }
+});
+$('goalList').addEventListener('change', e => {      // importo non valido: torna l'ultimo valido
+  const x = ge && ge.items[Number(e.target.closest('.goal-row').dataset.i)];
+  if (x && e.target.dataset.f === 'cents') e.target.value = amountText(x.cents);
+});
+$('goalList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
+$('goalSave').addEventListener('click', async () => {
+  if (!ge) return;
+  if (!goalDirty()) { closeSheet($('goalSheet')); return; }
+  const items = ge.items.map(x => ({ ...x, name: x.name.trim() || 'Spesa' }))
+    .filter((x, i) => x.cents || ge.items[i].name.trim());      // le righe lasciate vuote non si salvano
+  const { m } = ge;
+  const pick = await choose(`Spese di ${monthName(m)}: ${fmtEuro(goalItemsSum(items))}. Per quali mesi vale la modifica?`, [
+    { label: 'Solo questo mese' },
+    { label: 'Questo mese e i successivi' },
+  ]);
+  if (pick === null) return;                         // resta aperta la lista
+  setGoal(m, items, pick === 1);
+  save();
+  $('goalSheet')._onClose = null;
+  ge = null;
+  closeSheet($('goalSheet'));
+  renderCal();
+  renderAll();
+});
+$('calGoal').addEventListener('click', () => openGoalSheet(`${calMonth.y}-${pad2(calMonth.m + 1)}`));
 function shiftCal(dir) { const d = new Date(calMonth.y, calMonth.m + dir, 1); calMonth = { y: d.getFullYear(), m: d.getMonth() }; renderCal(); }
 $('calPrev').addEventListener('click', () => shiftCal(-1));
 $('calNext').addEventListener('click', () => shiftCal(1));
@@ -1550,7 +1648,7 @@ function renderBackupInfo() {
 }
 $('menuBtn').addEventListener('click', () => { renderBackupInfo(); renderToggles(); openSheet($('menuSheet')); });
 $('backupBtn').addEventListener('click', async () => {
-  const data = { app: 'AppConti', v: 1, exportedAt: new Date().toISOString(), payments: db.payments, fuel: db.fuel, shifts: db.shifts, notes: db.notes, goals: db.goals, workdays: db.workdays, methods: db.methods, oldMethods: db.oldMethods, settings: db.settings };
+  const data = { app: 'AppConti', v: 1, exportedAt: new Date().toISOString(), payments: db.payments, fuel: db.fuel, shifts: db.shifts, notes: db.notes, goals: db.goals, goalItems: db.goalItems, workdays: db.workdays, methods: db.methods, oldMethods: db.oldMethods, settings: db.settings };
   const ok = await shareFile(`conti-backup-${todayKey()}.json`, JSON.stringify(data), 'application/json');
   if (ok) { db.lastBackup = Date.now(); save(); renderBackupInfo(); }
 });
@@ -1571,6 +1669,7 @@ $('restoreInput').addEventListener('change', async e => {
     db.shifts = d.shifts && typeof d.shifts === 'object' ? d.shifts : {};
     db.notes = d.notes && typeof d.notes === 'object' ? d.notes : {};
     db.goals = d.goals && typeof d.goals === 'object' ? d.goals : {};
+    db.goalItems = cleanGoalItems(d.goalItems, db.goals);
     db.workdays = d.workdays && typeof d.workdays === 'object' ? d.workdays : {};
     if (d.settings && typeof d.settings === 'object') { db.settings = d.settings; applySettings(); }
     const validM = Array.isArray(d.methods) && d.methods.length &&
