@@ -1146,7 +1146,7 @@ $('goalList').addEventListener('click', async e => {
     openKeypad({
       title: x.name, euro: true,
       get: () => val, set: v => { val = v; },
-      actions: [{ label: 'Solo questo mese', run: set(false) }, { label: 'Da ora in avanti', run: set(true) }],
+      actions: [{ label: 'Solo questo mese', run: set(false) }, { label: 'Salva di default', run: set(true) }],
     });
   } else if (act === 'del') {
     const yes = await ask(`Togliere "${x.name}" da ${monthName(ge.m)} in poi? Se non la paghi solo questo mese, basta togliere la spunta.`, { ok: 'Togli', danger: true });
