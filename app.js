@@ -204,16 +204,22 @@ function cleanGoalItems(all, goals) {
 }
 // onward = true: questo mese e tutti i successivi (i valori propri dei mesi dopo vengono tolti);
 // onward = false: solo questo mese (il mese dopo mantiene quello che aveva).
-function setGoal(m, items, onward) {
+// Le voci aggiunte (added) restano comunque in lista: con "solo questo mese" i mesi dopo le hanno senza spunta.
+function setGoal(m, list, onward) {
+  const items = list.map(({ name, cents, on }) => ({ name, cents, on }));
+  const added = list.filter(x => x.added).map(({ name, cents }) => ({ name, cents, on: false }));
   if (onward) {
     Object.keys(db.goals).forEach(k => { if (k > m) { delete db.goals[k]; delete db.goalItems[k]; } });
   } else {
     const next = nextMonth(m);
     if (!(next in db.goals)) {
-      const old = db.goalItems[goalKey(next)];
+      const old = goalItemsFor(next);
       db.goals[next] = goalFor(next);
-      if (old) db.goalItems[next] = old.map(x => ({ ...x }));
+      db.goalItems[next] = old;
     }
+    if (added.length) Object.keys(db.goals).filter(k => k > m).forEach(k => {
+      db.goalItems[k] = [...goalItemsFor(k), ...added.map(x => ({ ...x }))];
+    });
   }
   db.goals[m] = goalItemsSum(items);
   db.goalItems[m] = items;
@@ -1133,7 +1139,7 @@ $('goalList').addEventListener('click', e => {
     ge.items.splice(i, 1);
     renderGoalItems();
   } else {
-    ge.items.push({ name: '', cents: 0, on: true });
+    ge.items.push({ name: '', cents: 0, on: true, added: true });
     renderGoalItems();
     $('goalList').querySelector(`.goal-row[data-i="${ge.items.length - 1}"] .name-input`).focus();
   }
