@@ -459,14 +459,13 @@ html { background: #000; }
 .goal-check svg { width: 28px; height: 28px; padding: 5px; border-radius: 50%; border: 2px solid #636366; color: transparent; stroke-width: 3.4; }
 .goal-row.on .goal-check svg { background: #32d74b; border-color: #32d74b; color: #000; }
 .goal-row:not(.on) .name-input, .goal-row:not(.on) .goal-amount { opacity: .45; }
-.goal-row:not(.on) .goal-amount input { text-decoration: line-through; }
-.goal-amount { display: flex; align-items: center; gap: 4px; width: 104px; height: 44px; padding: 0 14px 0 10px; flex: none; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
-.goal-amount:focus-within { border-color: #636366; }
-.goal-amount input { flex: 1; min-width: 0; width: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--text); text-align: right; font: inherit; font-family: var(--font-num); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
+.goal-row:not(.on) .goal-amount { text-decoration: line-through; }
+.goal-amount { min-width: 92px; height: 44px; padding: 0 12px; flex: none; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); text-align: right; font-family: var(--font-num); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .goal-row .del { padding: 8px 2px; font-size: 20px; color: var(--danger); }
 .goal-total { display: flex; justify-content: space-between; align-items: baseline; padding: 0 4px; font-weight: 600; }
 .goal-total b { font-family: var(--font-num); font-size: 24px; font-variant-numeric: tabular-nums; }
 .goal-save { flex: none; }
+#keypadActions button { min-height: 52px; font-size: 15px; }
 
 .choice-buttons { display: flex; flex-direction: column; gap: 8px; }
 .choice-buttons button { min-height: 48px; font-size: 16px; }

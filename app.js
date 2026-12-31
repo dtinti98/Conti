@@ -174,8 +174,9 @@ function openShiftDay() {
 
 /* ===================== Spese mensili da coprire ===================== */
 // db.goals = { 'AAAA-MM': centesimi }. Un mese senza valore proprio eredita l'ultimo impostato prima.
-// db.goalItems = { 'AAAA-MM': [{ name, cents, on }] }: le voci che formano quel totale (on = spuntata, conta nel mese).
-const VOCI_INIZIALI = ['Affitto', 'Radio', 'Cooperativa'];
+// db.goalItems = { 'AAAA-MM': [{ id, name, cents, on }] }: le voci che formano quel totale (on = spuntata, conta nel mese).
+// id = la stessa voce nei vari mesi, anche se cambia nome
+const VOCI_INIZIALI = [{ id: 'affitto', name: 'Affitto' }, { id: 'radio', name: 'Radio' }, { id: 'cooperativa', name: 'Cooperativa' }];
 const monthOf = day => day.slice(0, 7);
 function nextMonth(m) { const [y, mm] = m.split('-').map(Number); return ymd(new Date(y, mm, 1)).slice(0, 7); }
 function goalKey(m) {
@@ -189,40 +190,36 @@ function goalItemsSum(items) { return items.reduce((s, x) => s + (x.on ? x.cents
 function goalItemsFor(m) {
   const own = db.goalItems[goalKey(m)];
   if (own) return own.map(x => ({ ...x }));
-  const items = VOCI_INIZIALI.map(name => ({ name, cents: 0, on: true }));
-  if (goalFor(m)) items.push({ name: 'Altre spese', cents: goalFor(m), on: true });
+  const items = VOCI_INIZIALI.map(v => ({ ...v, cents: 0, on: true }));
+  if (goalFor(m)) items.push({ id: 'altre', name: 'Altre spese', cents: goalFor(m), on: true });
   return items;
 }
 // Solo voci valide e che danno il totale del loro mese (un backup rovinato non blocca l'app)
 function cleanGoalItems(all, goals) {
   const out = {};
   Object.entries(all && typeof all === 'object' ? all : {}).forEach(([k, items]) => {
-    if (Array.isArray(items) && items.every(x => x && typeof x.name === 'string' && Number.isInteger(x.cents) && x.cents >= 0 && typeof x.on === 'boolean')
+    if (Array.isArray(items) && items.every(x => x && typeof x.id === 'string' && typeof x.name === 'string' && Number.isInteger(x.cents) && x.cents >= 0 && typeof x.on === 'boolean')
       && goalItemsSum(items) === goals[k]) out[k] = items;
   });
   return out;
 }
-// onward = true: questo mese e tutti i successivi (i valori propri dei mesi dopo vengono tolti);
-// onward = false: solo questo mese (il mese dopo mantiene quello che aveva).
-// Le voci aggiunte (added) restano comunque in lista: con "solo questo mese" i mesi dopo le hanno senza spunta.
-function setGoal(m, list, onward) {
-  const items = list.map(({ name, cents, on }) => ({ name, cents, on }));
-  const added = list.filter(x => x.added).map(({ name, cents }) => ({ name, cents, on: false }));
-  if (onward) {
-    Object.keys(db.goals).forEach(k => { if (k > m) { delete db.goals[k]; delete db.goalItems[k]; } });
-  } else {
-    const next = nextMonth(m);
-    if (!(next in db.goals)) {
-      const old = goalItemsFor(next);
-      db.goals[next] = goalFor(next);
-      db.goalItems[next] = old;
-    }
-    if (added.length) Object.keys(db.goals).filter(k => k > m).forEach(k => {
-      db.goalItems[k] = [...goalItemsFor(k), ...added.map(x => ({ ...x }))];
-    });
-  }
-  db.goals[m] = goalItemsSum(items);
+// Dà al mese una copia sua di totale e voci (prima li ereditava)
+function pinGoal(m) {
+  const items = goalItemsFor(m);
+  db.goals[m] = goalFor(m);
   db.goalItems[m] = items;
+}
+// Cambia le voci con fn(voci, mese). onward = true: questo mese e tutti i successivi;
+// onward = false: solo questo mese (il mese dopo mantiene quello che aveva). I mesi prima non cambiano mai.
+function editGoal(m, onward, fn) {
+  if (!onward) pinGoal(nextMonth(m));
+  pinGoal(m);
+  (onward ? Object.keys(db.goals).filter(k => k >= m) : [m]).forEach(k => {
+    pinGoal(k);
+    fn(db.goalItems[k], k);
+    db.goals[k] = goalItemsSum(db.goalItems[k]);
+  });
+  save();
 }
 const monthTotal = m => sum(db.payments.filter(p => p.day.startsWith(m)));
 const aMese = name => (/^[aeiou]/i.test(name) ? 'ad ' : 'a ') + name;   // "ad ottobre", "a novembre"
@@ -368,6 +365,10 @@ let kp = null;
 function openKeypad(opts) {
   kp = opts;
   $('keypadTitle').textContent = opts.title;
+  // pulsanti al posto di "Fatto" (importo di una spesa mensile): chiudere senza toccarli non salva
+  $('keypadDone').hidden = !!opts.actions;
+  $('keypadActions').hidden = !opts.actions;
+  $('keypadActions').innerHTML = (opts.actions || []).map((a, i) => `<button class="${i ? 'primary-btn' : 'secondary-btn'}" data-i="${i}">${esc(a.label)}</button>`).join('');
   updateKeypadPreview();
   $('keypadSheet')._onClose = () => { const done = kp && kp.onDone; kp = null; if (done) done(); };
   openSheet($('keypadSheet'), { dim: opts.dim !== false });
@@ -411,6 +412,13 @@ document.querySelectorAll('.keypad button').forEach(b => b.addEventListener('cli
   updateKeypadPreview();
 }));
 $('keypadDone').addEventListener('click', () => closeSheet($('keypadSheet')));
+$('keypadActions').addEventListener('click', e => {
+  const b = e.target.closest('[data-i]');
+  if (!b || !kp) return;
+  const { run } = kp.actions[Number(b.dataset.i)];
+  closeSheet($('keypadSheet'));
+  run();
+});
 
 /* ===================== Schermata principale ===================== */
 function renderTop() {
@@ -1085,23 +1093,12 @@ function renderCalGoal() {
     <i><i style="width:${Math.min(100, tot / goal * 100)}%"></i></i>`;
 }
 /* ----- Voci delle spese mensili (affitto, radio, cooperativa…) ----- */
-// Si lavora su una copia (ge.items): i dati cambiano solo con "Salva".
+// Importi, nomi, voci aggiunte o tolte si salvano subito; le spunte (ge.items[].on) solo con "Salva".
 let ge = null;
 const checkSvg = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-// "450", "450,5", "1.234,56" o "12.50" → centesimi; vuoto = 0; null se non è un importo valido
-function parseEuro(txt) {
-  let s = txt.replace(/[\s€]/g, '');
-  if (!s) return 0;
-  if (s.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
-  if (!/^(\d+\.?\d*|\.\d+)$/.test(s)) return null;
-  const c = Math.round(Number(s) * 100);
-  return c <= MAX_CENTS ? c : null;
-}
-const amountText = c => (c ? fmtShort(c) : '');
-const goalDirty = () => JSON.stringify(ge.items) !== ge.before;
+const goalDirty = () => goalItemsFor(ge.m).some((x, i) => x.on !== ge.items[i].on);
 function openGoalSheet(m) {
-  const items = goalItemsFor(m);
-  ge = { m, items, before: JSON.stringify(items) };
+  ge = { m, items: goalItemsFor(m) };
   showGoalSheet();
 }
 function showGoalSheet() {
@@ -1109,71 +1106,81 @@ function showGoalSheet() {
   renderGoalItems();
   $('goalSheet')._onClose = async () => {          // chiuso senza "Salva"
     if (!goalDirty()) { ge = null; return; }
-    const keep = await ask('Hai modifiche non salvate alle spese.', { ok: 'Continua', cancel: 'Non salvare' });
+    const keep = await ask('Non hai salvato le spunte.', { ok: 'Continua', cancel: 'Non salvare' });
     if (keep) showGoalSheet(); else ge = null;
   };
   openSheet($('goalSheet'));
+}
+// Salva subito una modifica alle voci, senza perdere le spunte non ancora salvate
+function applyGoalEdit(onward, fn) {
+  const ticks = new Map(ge.items.map(x => [x.id, x.on]));
+  editGoal(ge.m, onward, fn);
+  ge.items = goalItemsFor(ge.m).map(x => ({ ...x, on: ticks.has(x.id) ? ticks.get(x.id) : true }));
+  renderGoalItems();
+  renderCal();
+  renderAll();
 }
 function renderGoalTotal() { $('goalTotal').textContent = fmtEuro(goalItemsSum(ge.items)); }
 function renderGoalItems() {
   $('goalList').innerHTML = ge.items.map((x, i) => `
     <div class="goal-row ${x.on ? 'on' : ''}" data-i="${i}">
-      <button class="goal-check" data-act="toggle" role="checkbox" aria-checked="${x.on}" aria-label="Conta ${esc(x.name || 'questa voce')} in questo mese">${checkSvg}</button>
-      <input class="name-input" data-f="name" value="${esc(x.name)}" maxlength="24" placeholder="Nome" autocomplete="off" autocapitalize="sentences" aria-label="Nome">
-      <label class="goal-amount"><input data-f="cents" value="${amountText(x.cents)}" inputmode="decimal" maxlength="10" placeholder="0" autocomplete="off" aria-label="Importo"><span>€</span></label>
+      <button class="goal-check" data-act="toggle" role="checkbox" aria-checked="${x.on}" aria-label="Conta ${esc(x.name)} in questo mese">${checkSvg}</button>
+      <input class="name-input" value="${esc(x.name)}" maxlength="24" autocomplete="off" autocapitalize="sentences" aria-label="Nome">
+      <button class="goal-amount" data-act="amount" aria-label="Importo di ${esc(x.name)}">${fmtEuro(x.cents)}</button>
       <button class="icon-btn del" data-act="del" aria-label="Togli">${trashSvg}</button>
     </div>`).join('') + '<button class="secondary-btn add-btn" data-act="add">+ Aggiungi voce</button>';
   renderGoalTotal();
 }
-$('goalList').addEventListener('click', e => {
+$('goalList').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b || !ge) return;
-  const row = b.closest('.goal-row'), i = row ? Number(row.dataset.i) : -1;
-  if (b.dataset.act === 'toggle') {
-    const x = ge.items[i];
+  const row = b.closest('.goal-row'), x = row && ge.items[Number(row.dataset.i)], act = b.dataset.act;
+  if (act === 'toggle') {
     x.on = !x.on;
     row.classList.toggle('on', x.on);
     b.setAttribute('aria-checked', x.on);
     renderGoalTotal();
-  } else if (b.dataset.act === 'del') {
-    ge.items.splice(i, 1);
-    renderGoalItems();
+  } else if (act === 'amount') {
+    let val = x.cents;
+    const set = onward => () => applyGoalEdit(onward, items => items.forEach(y => { if (y.id === x.id) y.cents = val; }));
+    openKeypad({
+      title: x.name, euro: true,
+      get: () => val, set: v => { val = v; },
+      actions: [{ label: 'Solo questo mese', run: set(false) }, { label: 'Da ora in avanti', run: set(true) }],
+    });
+  } else if (act === 'del') {
+    const yes = await ask(`Togliere "${x.name}" da ${monthName(ge.m)} in poi? Se non la paghi solo questo mese, basta togliere la spunta.`, { ok: 'Togli', danger: true });
+    if (yes && ge) applyGoalEdit(true, (items, k) => { db.goalItems[k] = items.filter(y => y.id !== x.id); });
   } else {
-    ge.items.push({ name: '', cents: 0, on: true, added: true });
-    renderGoalItems();
-    $('goalList').querySelector(`.goal-row[data-i="${ge.items.length - 1}"] .name-input`).focus();
+    // la voce nuova entra senza spunta in tutti i mesi da qui in poi: con "Salva" si sceglie dove conta
+    const id = uid();
+    applyGoalEdit(true, items => items.push({ id, name: 'Nuova voce', cents: 0, on: false }));
+    const inp = $('goalList').querySelector(`.goal-row[data-i="${ge.items.length - 1}"] .name-input`);
+    inp.focus(); inp.select();
   }
 });
-$('goalList').addEventListener('input', e => {
+$('goalList').addEventListener('change', e => {      // nome cambiato: vale da questo mese in poi
   const x = ge && ge.items[Number(e.target.closest('.goal-row').dataset.i)];
   if (!x) return;
-  if (e.target.dataset.f === 'name') { x.name = e.target.value; return; }
-  const c = parseEuro(e.target.value);
-  if (c !== null) { x.cents = c; renderGoalTotal(); }
-});
-$('goalList').addEventListener('change', e => {      // importo non valido: torna l'ultimo valido
-  const x = ge && ge.items[Number(e.target.closest('.goal-row').dataset.i)];
-  if (x && e.target.dataset.f === 'cents') e.target.value = amountText(x.cents);
+  const name = e.target.value.trim().replace(/\s+/g, ' ');
+  e.target.value = name || x.name;
+  if (!name || name === x.name) return;
+  x.name = name;                                     // senza ridisegnare: il tocco che chiude la tastiera resta valido
+  editGoal(ge.m, true, items => items.forEach(y => { if (y.id === x.id) y.name = name; }));
 });
 $('goalList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
 $('goalSave').addEventListener('click', async () => {
   if (!ge) return;
-  if (!goalDirty()) { closeSheet($('goalSheet')); return; }
-  const items = ge.items.map(x => ({ ...x, name: x.name.trim() || 'Spesa' }))
-    .filter((x, i) => x.cents || ge.items[i].name.trim());      // le righe lasciate vuote non si salvano
-  const { m } = ge;
-  const pick = await choose(`Spese di ${monthName(m)}: ${fmtEuro(goalItemsSum(items))}. Per quali mesi vale la modifica?`, [
-    { label: 'Solo questo mese' },
-    { label: 'Questo mese e i successivi' },
-  ]);
-  if (pick === null) return;                         // resta aperta la lista
-  setGoal(m, items, pick === 1);
-  save();
-  $('goalSheet')._onClose = null;
-  ge = null;
+  if (goalDirty()) {
+    const pick = await choose(`Spese di ${monthName(ge.m)}: ${fmtEuro(goalItemsSum(ge.items))}. Per quali mesi valgono le spunte?`, [
+      { label: 'Solo questo mese' },
+      { label: 'Questo mese e i successivi' },
+    ]);
+    if (pick === null) return;                       // resta aperta la lista
+    const ticks = new Map(ge.items.map(x => [x.id, x.on]));
+    applyGoalEdit(pick === 1, items => items.forEach(y => { if (ticks.has(y.id)) y.on = ticks.get(y.id); }));
+  }
   closeSheet($('goalSheet'));
-  renderCal();
-  renderAll();
 });
 $('calGoal').addEventListener('click', () => openGoalSheet(`${calMonth.y}-${pad2(calMonth.m + 1)}`));
 function shiftCal(dir) { const d = new Date(calMonth.y, calMonth.m + dir, 1); calMonth = { y: d.getFullYear(), m: d.getMonth() }; renderCal(); }
